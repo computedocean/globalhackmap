@@ -45,9 +45,9 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 async function metadataFor(id: string): Promise<Metadata> {
   "use cache";
   cacheTag(cveTag(id));
-  const [loaded, snapshot] = await Promise.all([loadCve(id), getSnapshot()]);
-  if (loaded.complete && !snapshotDegraded(snapshot)) cacheLife("record");
-  else cacheLife("minutes");
+  const loaded = await loadCve(id);
+  if (loaded.complete) cacheLife("record");
+  else cacheLife("retry");
   const { vuln, kevKnown } = loaded;
   if (!vuln) return { title: "Vulnerability not found", robots: { index: false } };
   const title = cveTitle(vuln);
@@ -97,9 +97,11 @@ function percentileText(percentile?: number): string | null {
 /** The shell renders at once; the CVE streams in, and is cached per URL until its data changes. */
 export default function CvePage({ params }: Props) {
   return (
-    <Suspense fallback={<PageFallback label="Loading the vulnerability" />}>
-      <CveRoute params={params} />
-    </Suspense>
+    <PageShell>
+      <Suspense fallback={<PageFallback label="Loading the vulnerability" />}>
+        <CveRoute params={params} />
+      </Suspense>
+    </PageShell>
   );
 }
 
@@ -129,7 +131,7 @@ async function CveView({ id, affected }: { id: string; affected: React.ReactNode
   cacheTag(cveTag(id));
   const [loaded, snapshot] = await Promise.all([loadCve(id), getSnapshot()]);
   if (loaded.complete && !snapshotDegraded(snapshot)) cacheLife("record");
-  else cacheLife("minutes");
+  else cacheLife("retry");
   const { vuln, kevKnown } = loaded;
   if (!vuln) return null;
 
@@ -229,7 +231,7 @@ async function CveView({ id, affected }: { id: string; affected: React.ReactNode
   ];
 
   return (
-    <PageShell>
+    <>
       <JsonLd data={jsonLd} />
       <Breadcrumbs items={[{ label: "Live map", href: "/" }, { label: vuln.cve }]} />
 
@@ -467,6 +469,6 @@ async function CveView({ id, affected }: { id: string; affected: React.ReactNode
           ) : null}
         </div>
       </div>
-    </PageShell>
+    </>
   );
 }

@@ -16,7 +16,9 @@ export interface Limit {
 export type LimitResult = { allowed: true } | { allowed: false; retryAfter: number; unavailable: boolean };
 
 const local = new Map<string, { count: number; expires: number }>();
+const clients = new Map<string, Redis>();
 const limiters = new Map<string, Ratelimit>();
+const ephemeralCache = new Map<string, number>();
 
 function localLimit(limits: Limit[]): LimitResult {
   const now = Date.now();
@@ -45,16 +47,21 @@ export async function takeLimits(limits: Limit[]): Promise<LimitResult> {
   const { url, token } = credentials;
   try {
     if (new URL(url).protocol !== "https:") throw new Error("Invalid limiter URL");
+    let client = clients.get(`${url}:${token}`);
+    if (!client) {
+      client = new Redis({ url, token, retry: false, signal: () => AbortSignal.timeout(2000) });
+      clients.set(`${url}:${token}`, client);
+    }
     for (const item of limits) {
       const configKey = `${url}:${item.limit}:${item.windowMs}`;
       let limiter = limiters.get(configKey);
       if (!limiter) {
         limiter = new Ratelimit({
-          redis: new Redis({ url, token, retry: false, signal: () => AbortSignal.timeout(2000) }),
+          redis: client,
           limiter: Ratelimit.fixedWindow(item.limit, `${item.windowMs} ms`),
           prefix: `ghm:limit:v1:${item.limit}:${item.windowMs}`,
           analytics: false,
-          ephemeralCache: false,
+          ephemeralCache,
           timeout: 2000,
         });
         limiters.set(configKey, limiter);

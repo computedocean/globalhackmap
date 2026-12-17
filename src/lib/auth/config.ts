@@ -9,3 +9,5 @@ export function oauthConfigured(): boolean {
 
 export const ACCESS_COOKIE = "ghm_at";
 export const REFRESH_COOKIE = "ghm_rt";
+/** Non-HttpOnly presence hint so anonymous visitors skip /api/auth/me on initial page load. */
+export const SESSION_HINT_COOKIE = "ghm_logged_in";

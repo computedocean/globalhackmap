@@ -2,7 +2,7 @@
 
 import { create } from "zustand";
 
-import { AUTH_URL, CLIENT_ID, REDIRECT_URI, oauthConfigured } from "@/lib/auth/config";
+import { AUTH_URL, CLIENT_ID, REDIRECT_URI, SESSION_HINT_COOKIE, oauthConfigured } from "@/lib/auth/config";
 import { event, section } from "@/lib/events";
 
 export interface ValyuUser {
@@ -20,12 +20,21 @@ interface AuthState {
   signOut: () => Promise<void>;
 }
 
+function hasSessionHint(): boolean {
+  if (typeof document === "undefined") return false;
+  return document.cookie.split(";").some((entry) => entry.trim() === `${SESSION_HINT_COOKIE}=1`);
+}
+
 export const useAuth = create<AuthState>((set, get) => ({
   user: null,
   loaded: false,
   setUser: (user) => set({ user, loaded: true }),
   load: async () => {
     if (get().loaded) return;
+    if (!hasSessionHint()) {
+      set({ user: null, loaded: true });
+      return;
+    }
     try {
       const res = await fetch("/api/auth/me", { cache: "no-store" });
       const json = (await res.json()) as { user: ValyuUser | null };

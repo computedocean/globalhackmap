@@ -62,7 +62,8 @@ describe("distributed rate limits", () => {
     expect(await takeLimits([rule])).toEqual({ allowed: true });
     expect(limit).toHaveBeenCalledWith(expect.stringMatching(/^[0-9a-f]{64}$/));
     expect(limit.mock.calls[0][0]).not.toContain("192.0.2.1");
-    expect(configs[0]).toMatchObject({ analytics: false, ephemeralCache: false, timeout: 2000 });
+    expect(configs[0]).toMatchObject({ analytics: false, timeout: 2000 });
+    expect(configs[0].ephemeralCache).toBeInstanceOf(Map);
   });
 
   it("keeps buckets independent per IP but stable across resource IDs", async () => {
