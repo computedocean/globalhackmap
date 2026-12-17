@@ -57,15 +57,25 @@ export function PageFrame({ children, bar = <TopBar /> }: { children: React.Reac
             </p>
           </div>
           <nav aria-label="Site" className="-mx-2.5 flex flex-wrap gap-0.5">
-            {FOOTER_LINKS.map((item) => (
-              <Link
-                key={item.href}
-                href={item.href}
-                className="press flex h-7 items-center rounded-full px-2.5 text-[12.5px] text-ink-3 hover:bg-white/[0.05] hover:text-ink"
-              >
-                {item.label}
-              </Link>
-            ))}
+            {FOOTER_LINKS.map((item) =>
+              item.href === "/feed.xml" ? (
+                <a
+                  key={item.href}
+                  href={item.href}
+                  className="press flex h-7 items-center rounded-full px-2.5 text-[12.5px] text-ink-3 hover:bg-white/[0.05] hover:text-ink"
+                >
+                  {item.label}
+                </a>
+              ) : (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className="press flex h-7 items-center rounded-full px-2.5 text-[12.5px] text-ink-3 hover:bg-white/[0.05] hover:text-ink"
+                >
+                  {item.label}
+                </Link>
+              ),
+            )}
           </nav>
         </div>
       </footer>

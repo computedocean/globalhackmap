@@ -1,16 +1,20 @@
+import { cacheLife } from "next/cache";
+
 import { STATUS_LABEL, TYPE_LABEL } from "@/lib/format";
 import { clean, placeText, statusLine, statusSentence } from "@/lib/og/copy";
 import { newestFirst } from "@/lib/og/select";
 import { SITE_URL } from "@/lib/site";
-import { getSnapshot } from "@/lib/snapshot";
+import { getSnapshot, snapshotDegraded } from "@/lib/snapshot";
 
 function xml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 }
 
-/** RSS 2.0 of the latest 50 incidents. Titles carry the status, so a claim never reads as a confirmed breach. */
-export async function GET() {
+async function renderFeedXml(): Promise<string> {
+  "use cache";
   const snapshot = await getSnapshot();
+  if (snapshotDegraded(snapshot)) cacheLife("retry");
+  else cacheLife("snapshot");
   const items = newestFirst(snapshot.incidents)
     .slice(0, 50)
     .map((incident) => {
@@ -28,7 +32,7 @@ export async function GET() {
     })
     .join("\n");
 
-  const body = `<?xml version="1.0" encoding="UTF-8"?>
+  return `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
   <channel>
     <title>Global Hack Map: cyber incidents, live</title>
@@ -42,6 +46,11 @@ ${items}
   </channel>
 </rss>
 `;
+}
+
+/** RSS 2.0 of the latest 50 incidents. Titles carry the status, so a claim never reads as a confirmed breach. */
+export async function GET() {
+  const body = await renderFeedXml();
   return new Response(body, {
     headers: {
       "Content-Type": "application/rss+xml; charset=utf-8",
