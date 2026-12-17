@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import { cveTag, incidentTag } from "@/lib/cache-tags";
 import { cveMentions, isInSnapshot, relatedIncidents } from "@/lib/og/select";
-import type { Snapshot, Vuln } from "@/lib/types";
+import type { Incident, Snapshot, Vuln } from "@/lib/types";
 
 /**
  * A fingerprint of what each per-record page renders, keyed by its cache tag. When a fingerprint
@@ -21,6 +21,26 @@ function digest(value: unknown): string {
 // A CVE fingerprint has two parts, `<page>.<kev>`: what the live picture says about the CVE, and its KEV
 // catalogue entry. A run whose picture is degraded trusts only the second (kevChanges).
 const NONE = digest(null);
+
+/** Only the fields IncidentList (and the CVE card's dot map) render for a related/mentioning row. */
+function rowSummary(incident: Incident, includeCoords = false) {
+  return {
+    id: incident.id,
+    victim: incident.victim,
+    domain: incident.domain,
+    status: incident.status,
+    title: incident.title,
+    date: incident.date,
+    country: incident.country,
+    ...(includeCoords ? { lat: incident.lat, lon: incident.lon } : {}),
+  };
+}
+
+/** CVE pages and cards only distinguish whether a flaw is in the news, not the exact article count. */
+function renderedVuln(vuln: Vuln | undefined) {
+  if (!vuln) return null;
+  return { ...vuln, newsCount: Boolean(vuln.newsCount) };
+}
 
 /** CVEs the live picture names. Their pages read the snapshot, so they change with it. */
 export function liveCves(snapshot: Snapshot): Set<string> {
@@ -46,9 +66,9 @@ export function pageDigests(snapshot: Snapshot, kevCatalog: Vuln[] | null): Map<
   for (const cve of liveCves(snapshot)) {
     const mentions = cveMentions(snapshot, cve);
     const page = digest({
-      vuln: listed.find((vuln) => vuln.cve === cve) ?? null,
+      vuln: renderedVuln(listed.find((vuln) => vuln.cve === cve)),
       onMap: isInSnapshot(snapshot, cve),
-      mentions: mentions.slice(0, 12),
+      mentions: mentions.slice(0, 12).map((incident) => rowSummary(incident, true)),
       mentionCount: mentions.length,
     });
     out.set(cveTag(cve), `${page}.${digest(kev?.get(cve) ?? null)}`);
@@ -57,7 +77,10 @@ export function pageDigests(snapshot: Snapshot, kevCatalog: Vuln[] | null): Map<
     if (!out.has(cveTag(cve))) out.set(cveTag(cve), `${NONE}.${digest(entry)}`);
   }
   for (const incident of snapshot.incidents) {
-    out.set(incidentTag(incident.id), digest({ incident, related: relatedIncidents(snapshot, incident).slice(0, 8) }));
+    out.set(
+      incidentTag(incident.id),
+      digest({ incident, related: relatedIncidents(snapshot, incident).slice(0, 8).map((item) => rowSummary(item)) }),
+    );
   }
   return out;
 }

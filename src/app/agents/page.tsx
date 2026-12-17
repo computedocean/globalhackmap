@@ -1,5 +1,6 @@
 import { ArrowUpRight, FileText } from "@phosphor-icons/react/ssr";
 import type { Metadata } from "next";
+import { cacheLife } from "next/cache";
 import Link from "next/link";
 
 import { CodeBlock, CopyPill } from "@/components/agents/code-block";
@@ -72,6 +73,8 @@ function SectionHead({ eyebrow, title, children }: { eyebrow: string; title: str
 }
 
 export default async function AgentsPage() {
+  "use cache";
+  cacheLife("hours");
   const snapshot = await getSnapshot();
   const example = snapshot.trending[0];
   const mcpUrl = `${SITE_URL}/api/mcp`;

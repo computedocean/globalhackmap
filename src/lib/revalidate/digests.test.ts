@@ -42,7 +42,7 @@ function fixture(): { snapshot: Snapshot; kev: Vuln[] } {
       incident("victim-b", { actor: "Akira" }),
       incident("victim-c", { actor: "Qilin" }),
     ],
-    trending: [vuln("CVE-2026-0001")],
+    trending: [vuln("CVE-2026-0001", { newsCount: 2 })],
     fresh: [],
     kev: [],
     malware: [],
@@ -74,6 +74,21 @@ const cases: { name: string; change: (data: ReturnType<typeof fixture>) => void;
   { name: "a related incident changes", change: ({ snapshot }) => (snapshot.incidents[1].status = "confirmed"), tag: "incident:victim-a", changes: true },
   { name: "an unrelated incident changes", change: ({ snapshot }) => (snapshot.incidents[2].status = "confirmed"), tag: "cve:CVE-2026-0001", changes: false },
   { name: "an unrelated incident changes", change: ({ snapshot }) => (snapshot.incidents[2].status = "confirmed"), tag: "incident:victim-a", changes: false },
+  {
+    name: "only the news mention count increments while already in the news",
+    change: ({ snapshot }) => (snapshot.trending[0].newsCount = 5),
+    tag: "cve:CVE-2026-0001",
+    changes: false,
+  },
+  {
+    name: "only unrendered fields change on a related incident",
+    change: ({ snapshot }) => {
+      snapshot.incidents[1].confidence = 0.95;
+      snapshot.incidents[1].summary = "Expanded summary text";
+    },
+    tag: "incident:victim-a",
+    changes: false,
+  },
 ];
 
 describe("page digests", () => {

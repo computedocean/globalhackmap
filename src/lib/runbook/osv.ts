@@ -1,5 +1,6 @@
 import "server-only";
 
+import { cacheLife } from "next/cache";
 import { z } from "zod";
 
 import { aliasHint, linkedAliases } from "@/lib/runbook/facts";
@@ -68,26 +69,42 @@ function merged(base: OsvRecord, records: OsvRecord[]): OsvRecord {
 }
 
 export async function lookupOsv(cve: string): Promise<OsvLookup> {
+  "use cache: remote";
   try {
     const response = await fetch(osvUrl(cve), { signal: AbortSignal.timeout(12_000) });
     if (response.status === 404) {
       // Many CVEs have no OSV record under the CVE ID, only downstream ones (Bitnami, GHSA). OSV's 404
       // names those aliases, and they carry the release-version ranges the runbook would otherwise lack.
       const linked = await linkedRecords(cve, aliasHint(await response.json().catch(() => null)));
+      cacheLife("lookup");
       return linked.length ? { status: "found", record: merged(linked[0], linked), linked: linked.map((record) => record.id) } : { status: "not-found" };
     }
-    if (!response.ok) return { status: "unavailable" };
+    if (!response.ok) {
+      cacheLife("retry");
+      return { status: "unavailable" };
+    }
     const parsed = osvSchema.safeParse(await response.json());
-    if (!parsed.success) return { status: "unavailable" };
+    if (!parsed.success) {
+      cacheLife("retry");
+      return { status: "unavailable" };
+    }
     const record = parsed.data;
-    if (record.id !== cve && !record.aliases.includes(cve)) return { status: "unavailable" };
-    if (record.withdrawn) return { status: "withdrawn" };
+    if (record.id !== cve && !record.aliases.includes(cve)) {
+      cacheLife("retry");
+      return { status: "unavailable" };
+    }
+    if (record.withdrawn) {
+      cacheLife("lookup");
+      return { status: "withdrawn" };
+    }
 
     // Converted CVE records often contain only Git ranges. Linked ecosystem
     // advisories supply the actual package names and release-version boundaries.
     const linked = await linkedRecords(cve, record.aliases);
+    cacheLife("lookup");
     return { status: "found", record: merged(record, [record, ...linked]), linked: linked.map((value) => value.id) };
   } catch {
+    cacheLife("retry");
     return { status: "unavailable" };
   }
 }

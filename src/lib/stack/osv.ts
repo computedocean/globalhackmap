@@ -143,7 +143,7 @@ async function getOsvRecordFetched(id: string): Promise<Fetched<OsvRecord | null
     return compact((await res.json()) as OsvRaw);
   });
   if (result.ok) cacheLife("days");
-  else cacheLife("minutes");
+  else cacheLife("retry");
   return result;
 }
 

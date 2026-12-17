@@ -11,7 +11,7 @@ export const contentType = "image/png";
 
 async function render(): Promise<ArrayBuffer> {
   "use cache";
-  cacheLife("feed");
+  cacheLife("hours");
   const snapshot = await getSnapshot().catch(() => null);
   if (!snapshot) return cardBytes(fallbackCard("Every hack, exploit and breach, live", "Every breach, ransomware attack and exploited flaw, sourced."));
   return cardBytes(homeCard(withinDays(snapshot.incidents, 7)));

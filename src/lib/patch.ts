@@ -6,6 +6,7 @@ import { beforeDeadline } from "@/lib/fetched";
 import { reserveSharedWork } from "@/lib/http/paid-budget";
 import { findVuln } from "@/lib/lookup";
 import { productLabel } from "@/lib/og/copy";
+import { L1Cache } from "@/lib/perf/l1-cache";
 import { getSnapshot } from "@/lib/snapshot";
 import type { Explainer, PatchItem, Vuln } from "@/lib/types";
 import { valyuServer } from "@/lib/valyu/server";
@@ -30,18 +31,23 @@ const clean = (text: string) =>
 /** Well inside the time a cache fill may take while prerendering; past it the build fails outright. */
 const EXPLAIN_TIMEOUT_MS = 30_000;
 
-/**
- * A researched plain-English explainer for one CVE, from Valyu's answer API with live search. Keyed by
- * the CVE alone (the record is looked up inside), so every surface shows the same answer and each CVE is
- * paid for once a week (about $0.03) across all instances. A failure or a slow answer is kept for
- * minutes, not a week.
- */
-export async function explainCve(cve: string): Promise<Explainer | null> {
+const explainerL1 = new L1Cache<Explainer | null>(300);
+
+async function explainCveRemote(cve: string): Promise<Explainer | null> {
   "use cache: remote";
   const explainer = await beforeDeadline(requestExplainer(cve), EXPLAIN_TIMEOUT_MS, null).catch(() => null);
   if (explainer) cacheLife("paid");
-  else cacheLife("minutes");
+  else cacheLife("retry");
   return explainer;
+}
+
+/**
+ * A researched plain-English explainer for one CVE, from Valyu's answer API with live search. Keyed by
+ * the CVE alone (the record is looked up inside), so every surface shows the same answer and each CVE is
+ * paid for once a week across all instances. Failures retry shortly rather than pinning for a week.
+ */
+export async function explainCve(cve: string): Promise<Explainer | null> {
+  return explainerL1.getOrLoad(cve, () => explainCveRemote(cve), (value) => (value ? 6 * 3_600_000 : 0));
 }
 
 async function requestExplainer(cve: string): Promise<Explainer> {
@@ -91,8 +97,9 @@ function urgency(list: Vuln[]): number {
 
 const EXPLAIN_BUDGET_MS = 25_000;
 
-/** What to patch right now: one entry per product, most urgent first, with plain-English explainers. */
-export async function getPatchList(): Promise<PatchItem[]> {
+const patchListL1 = new L1Cache<PatchItem[]>(1);
+
+async function getPatchListRemote(): Promise<PatchItem[]> {
   "use cache: remote";
   cacheLife("feed");
   cacheTag("snapshot");
@@ -157,4 +164,9 @@ export async function getPatchList(): Promise<PatchItem[]> {
       explained: Boolean(explainer),
     };
   });
+}
+
+/** What to patch right now: one entry per product, most urgent first, with plain-English explainers. */
+export async function getPatchList(): Promise<PatchItem[]> {
+  return patchListL1.getOrLoad("patch", getPatchListRemote, 2 * 60_000);
 }

@@ -12,7 +12,7 @@ export const contentType = "image/png";
 
 async function render(): Promise<ArrayBuffer> {
   "use cache";
-  cacheLife("feed");
+  cacheLife("hours");
   const [snapshot, kev] = await Promise.all([getSnapshot().catch(() => null), kevIndex()]);
   if (!snapshot) return cardBytes(fallbackCard("Everything that broke in the last 48 hours", "Breaches, exploited flaws and malicious packages, sourced."));
   const digest = buildDigest(snapshot, kev);

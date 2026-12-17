@@ -74,7 +74,7 @@ async function answerSharedFetched(key: string, question: string, startDate?: st
   "use cache: remote";
   const result = await settle(() => requestAnswer(question, startDate));
   if (result.ok) cacheLife("answer");
-  else cacheLife("minutes");
+  else cacheLife("retry");
   return result;
 }
 

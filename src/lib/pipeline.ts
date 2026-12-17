@@ -50,7 +50,11 @@ function slugify(value: string): string {
 }
 
 /** Resolve where a candidate should sit on the map. Never at a street address: city centroid at best. */
-async function locate(input: Candidate, budget: { remaining: number; until: number }): Promise<Located | null> {
+async function locate(
+  input: Candidate,
+  budget: { remaining: number; until: number },
+  hqMemo: Map<string, ReturnType<typeof wikidataHeadquarters>>,
+): Promise<Located | null> {
   let candidate = input;
   const country = countryCode(candidate.country) ?? countryFromDomain(candidate.domain);
   let geo: (GeoPoint & { basis: GeoBasis }) | undefined;
@@ -66,9 +70,15 @@ async function locate(input: Candidate, budget: { remaining: number; until: numb
     if (point) geo = { ...point, basis: candidate.cityStated === false ? "hq" : "stated" };
   }
 
-  if ((!geo || geo.basis === "country") && budget.remaining > 0 && Date.now() < budget.until && candidate.victim.length > 3) {
-    budget.remaining -= 1;
-    const hq = await wikidataHeadquarters(candidate.victim, country);
+  if ((!geo || geo.basis === "country") && candidate.victim.length > 3) {
+    const memoKey = `${victimKey(candidate.victim)}|${country ?? ""}`;
+    let pending = hqMemo.get(memoKey);
+    if (!pending && budget.remaining > 0 && Date.now() < budget.until) {
+      budget.remaining -= 1;
+      pending = wikidataHeadquarters(candidate.victim, country);
+      hqMemo.set(memoKey, pending);
+    }
+    const hq = pending ? await pending : null;
     if (hq) {
       notable = true;
       if (!candidate.domain && hq.domain) candidate = { ...candidate, domain: hq.domain };
@@ -163,10 +173,11 @@ export async function buildIncidents(candidates: Candidate[], options: { wikidat
   const budget = { remaining: options.wikidataBudget ?? 60, until: Date.now() + (options.wikidataMs ?? 10_000) };
   // Strongest evidence first, so the Wikidata budget goes to confirmed reports.
   const ordered = [...candidates].sort((a, b) => STATUS_RANK[b.status] - STATUS_RANK[a.status] || b.date.localeCompare(a.date));
+  const hqMemo = new Map<string, ReturnType<typeof wikidataHeadquarters>>();
   const located: Located[] = [];
   for (let i = 0; i < ordered.length; i += 25) {
     const slice = ordered.slice(i, i + 25);
-    const results = await Promise.all(slice.map((candidate) => locate(candidate, budget).catch(() => null)));
+    const results = await Promise.all(slice.map((candidate) => locate(candidate, budget, hqMemo).catch(() => null)));
     for (const result of results) if (result) located.push(result);
   }
 

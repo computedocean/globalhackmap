@@ -2,7 +2,9 @@ import "server-only";
 
 import { cacheLife } from "next/cache";
 
+import { type Fetched, settle } from "@/lib/fetched";
 import { countryPoint, nearestCity, resolveCity, type GeoPoint } from "@/lib/geo";
+import { L1Cache } from "@/lib/perf/l1-cache";
 
 const UA = "GlobalHackMap/1.0 (https://github.com/yorkeccak/globalhackmap; open-source cyber incident map)";
 
@@ -126,21 +128,22 @@ async function lookup(name: string, countryHint?: string): Promise<Headquarters 
   return null;
 }
 
+const hqL1 = new L1Cache<Fetched<Headquarters | null>>(1000);
+
 /** Shared by every instance: Wikidata is slow and rate-limited, and headquarters rarely move. */
-async function cachedHeadquarters(name: string, countryHint: string): Promise<Headquarters | null> {
+async function cachedHeadquarters(name: string, countryHint: string): Promise<Fetched<Headquarters | null>> {
   "use cache: remote";
-  try {
-    const hq = await lookup(name, countryHint || undefined);
-    cacheLife("paid");
-    return hq;
-  } catch {
-    // Unreachable rather than unknown: try again soon.
-    cacheLife("minutes");
-    return null;
-  }
+  const result = await settle(() => lookup(name, countryHint || undefined));
+  if (result.ok) cacheLife("paid");
+  else cacheLife("retry");
+  return result;
 }
 
 /** Headquarters location for a named organisation from Wikidata (CC0), or null when unknown or unreachable. */
-export function wikidataHeadquarters(name: string, countryHint?: string): Promise<Headquarters | null> {
-  return cachedHeadquarters(name, countryHint ?? "");
+export async function wikidataHeadquarters(name: string, countryHint?: string): Promise<Headquarters | null> {
+  const hint = countryHint ?? "";
+  const result = await hqL1.getOrLoad(`${name.toLowerCase()}|${hint}`, () => cachedHeadquarters(name, hint), (entry) =>
+    entry.ok ? 12 * 3_600_000 : 15 * 60_000,
+  );
+  return result.ok ? result.value : null;
 }

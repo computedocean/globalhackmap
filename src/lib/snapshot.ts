@@ -4,6 +4,7 @@ import { cacheLife, cacheTag } from "next/cache";
 
 import seed from "@/data/seed-snapshot.json";
 import { beforeDeadline } from "@/lib/fetched";
+import { L1Cache } from "@/lib/perf/l1-cache";
 import { reserveReviewedMembership, resolveReviewedAdvisories } from "@/lib/sources/advisories";
 import { buildIncidents } from "@/lib/pipeline";
 import { getLatestBrief, getOutages } from "@/lib/sources/context";
@@ -196,20 +197,26 @@ async function buildSnapshot(): Promise<Snapshot> {
   };
 }
 
-/**
- * The whole situation picture, refreshed every 10 minutes. Remote, so every server instance and route
- * shares one entry: a cold instance answering an agent's MCP call reads it instead of rebuilding the
- * pipeline. Inner per-item caches (extractions, sweeps, lookups) are reused when it rebuilds.
- */
-export async function getSnapshot(): Promise<Snapshot> {
+const snapshotL1 = new L1Cache<Snapshot>(1);
+
+async function getSnapshotRemote(): Promise<Snapshot> {
   "use cache: remote";
   cacheTag("snapshot");
   const snapshot = await buildSnapshot();
-  // A picture built while several upstreams were down is kept for minutes, not the full refresh, so a
+  // A picture built while several upstreams were down is kept briefly, not the full refresh, so a
   // bad moment upstream does not pin a near-empty map for every visitor.
-  if (snapshotDegraded(snapshot)) cacheLife("minutes");
+  if (snapshotDegraded(snapshot)) cacheLife("retry");
   else cacheLife("snapshot");
   return snapshot;
+}
+
+/**
+ * The whole situation picture, refreshed every 10 minutes. Remote, so every server instance and route
+ * shares one entry: a cold instance answering an agent's MCP call reads it instead of rebuilding the
+ * pipeline. Warm instances also keep a short 60s L1 copy to avoid redundant remote cache reads.
+ */
+export async function getSnapshot(): Promise<Snapshot> {
+  return snapshotL1.getOrLoad("snapshot", getSnapshotRemote, (snapshot) => (snapshotDegraded(snapshot) ? 0 : 60_000));
 }
 
 /** Three or more feeds down: the picture may be missing whole sections, so nothing built on it is kept long. */

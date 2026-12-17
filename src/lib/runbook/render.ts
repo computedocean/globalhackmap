@@ -2,13 +2,12 @@ import "server-only";
 
 import { type Fetched, settle, unwrap } from "@/lib/fetched";
 
-import { cacheLife } from "next/cache";
+import { cacheLife, cacheTag } from "next/cache";
 import { after } from "next/server";
 
+import { EPSS_TAG, cveTag } from "@/lib/cache-tags";
 import { epssPercent } from "@/lib/format";
-import { findVuln } from "@/lib/lookup";
 import { productLabel } from "@/lib/og/copy";
-import { kevIndex, withKev } from "@/lib/og/kev";
 import { explainCve } from "@/lib/patch";
 import { type CveRecordLookup, lookupCveRecord } from "@/lib/runbook/cve-record";
 import {
@@ -23,8 +22,8 @@ import {
   searchTerms,
 } from "@/lib/runbook/facts";
 import { type OsvLookup, type OsvRecord, lookupOsv } from "@/lib/runbook/osv";
-import { getSnapshot } from "@/lib/snapshot";
-import { getEpss } from "@/lib/sources/vulns";
+import { getSnapshot, snapshotDegraded } from "@/lib/snapshot";
+import { getCveRecord, getEpssScore, getKevCatalog } from "@/lib/sources/vulns";
 import type { Explainer, Vuln } from "@/lib/types";
 import { vendorDomain } from "@/lib/vendors";
 
@@ -458,29 +457,56 @@ async function boardExplainer(cve: string): Promise<Explainer | null> {
 }
 
 async function getRunbookFetched(cve: string): Promise<Fetched<{ markdown: string; onBoard: boolean } | null>> {
-  "use cache";
+  "use cache: remote";
+  cacheTag(cveTag(cve), EPSS_TAG);
   let complete = true;
   const result = await settle(async () => {
-    // Every source is independent, so they all start at once: the slowest one, not the sum, sets the cold time.
-    const [found, kev, osv, record, scores] = await Promise.all([
-      findVuln(cve),
-      kevIndex(),
+    // Every source starts once in parallel: snapshot, KEV catalogue, OSV and CVE.org (reused for Vuln facts).
+    const [snapshot, catalogue, osv, record] = await Promise.all([
+      getSnapshot().catch(() => null),
+      getKevCatalog().catch(() => null),
       lookupOsv(cve),
       lookupCveRecord(cve),
-      getEpss([cve]).catch(() => null),
     ]);
-    // An answer built while a source was down must not be pinned for hours.
-    complete = kev !== null && osv.status !== "unavailable" && record.status !== "unavailable";
-    if (!found) return null;
-    // findVuln has already read the snapshot, so this is a cache hit.
-    const snapshot = await getSnapshot().catch(() => null);
-    const onBoard = Boolean(snapshot && [...snapshot.kev, ...snapshot.trending].some((vuln) => vuln.cve === cve));
-    // Same KEV overlay and EPSS fallback as the CVE page, so both surfaces state the same facts.
-    const vuln = withKev(found, kev);
-    const markdown = render({ vuln: { ...vuln, epss: vuln.epss ?? scores?.get(cve)?.epss }, kevKnown: kev !== null, osv, record });
+    const kevKnown = Boolean(catalogue?.length);
+    const fromSnapshot = snapshot ? [...snapshot.trending, ...snapshot.fresh, ...snapshot.kev].find((vuln) => vuln.cve === cve) : undefined;
+    const kevEntry = catalogue?.find((vuln) => vuln.cve === cve);
+    // Only fall back to getCveRecord (NVD) if CVE.org was unavailable and the snapshot lacks full details.
+    const needsFallback = record.status === "unavailable" && !(fromSnapshot?.description && fromSnapshot.cvss);
+    const fallbackVuln = needsFallback ? await getCveRecord(cve).catch(() => null) : null;
+    const recordVuln = record.status === "found" ? record.vuln : fallbackVuln;
+
+    const base = fromSnapshot ?? kevEntry ?? recordVuln;
+    complete = Boolean(snapshot && !snapshotDegraded(snapshot)) && kevKnown && osv.status !== "unavailable" && record.status !== "unavailable";
+    if (!base) return null;
+
+    let vuln: Vuln = {
+      ...recordVuln,
+      ...base,
+      kev: Boolean(kevEntry) || base.kev,
+      kevAdded: kevEntry?.kevAdded ?? base.kevAdded,
+      kevDue: kevEntry?.kevDue ?? base.kevDue,
+      ransomware: kevEntry?.ransomware ?? base.ransomware,
+      vendor: base.vendor || kevEntry?.vendor || recordVuln?.vendor || "",
+      product: base.product || kevEntry?.product || recordVuln?.product || "",
+      description: [base.description, kevEntry?.description, recordVuln?.description].filter(Boolean).sort((a, b) => b!.length - a!.length)[0] ?? "",
+      cvss: base.cvss ?? recordVuln?.cvss,
+      severity: base.severity ?? recordVuln?.severity,
+      published: base.published ?? recordVuln?.published,
+      references: [...new Set([...(base.references ?? []), ...(kevEntry?.references ?? []), ...(recordVuln?.references ?? [])])].slice(0, 10),
+    };
+
+    if (vuln.epss === undefined) {
+      const score = await getEpssScore(cve);
+      if (!score.ok) complete = false;
+      else if (score.value) vuln = { ...vuln, epss: score.value.epss, epssPercentile: score.value.percentile };
+    }
+
+    const onBoard = Boolean(snapshot && [...snapshot.kev, ...snapshot.trending].some((item) => item.cve === cve));
+    const markdown = render({ vuln, kevKnown, osv, record });
     return { markdown: markdown.replace(/\u2014/g, " - "), onBoard };
   });
   if (result.ok && complete) cacheLife("lookup");
-  else cacheLife("minutes");
+  else cacheLife("retry");
   return result;
 }
