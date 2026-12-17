@@ -17,7 +17,7 @@ export async function generateStaticParams() {
 
 async function render(iso: string): Promise<ArrayBuffer> {
   "use cache";
-  cacheLife("feed");
+  cacheLife("hours");
   const snapshot = await getSnapshot().catch(() => null);
   if (!/^[A-Z]{2}$/.test(iso) || countryName(iso) === iso || !snapshot) {
     return cardBytes(fallbackCard("Every hack, exploit and breach, live", "Every breach, ransomware attack and exploited flaw, sourced."));

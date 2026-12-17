@@ -7,7 +7,7 @@ import { getSnapshot } from "@/lib/snapshot";
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   "use cache";
-  cacheLife("feed");
+  cacheLife("hours");
   const snapshot = await getSnapshot().catch(() => null);
   const now = new Date(snapshot?.generatedAt ?? Date.now());
   const pages: MetadataRoute.Sitemap = [

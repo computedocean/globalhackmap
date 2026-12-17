@@ -58,13 +58,14 @@ interface Props {
  * Kept until the incident's tag is expired. An incident that has aged out stays "not found" as long; the
  * revalidate cron expires its tag if it comes back.
  */
-async function load(id: string): Promise<Incident | undefined> {
+async function load(id: string): Promise<{ incident: Incident | undefined; degraded: boolean }> {
   "use cache";
   cacheTag(incidentTag(id));
   const snapshot = await getSnapshot();
-  if (snapshotDegraded(snapshot)) cacheLife("minutes");
+  const degraded = snapshotDegraded(snapshot);
+  if (degraded) cacheLife("retry");
   else cacheLife("record");
-  return snapshot.incidents.find((incident) => incident.id === id);
+  return { incident: snapshot.incidents.find((incident) => incident.id === id), degraded };
 }
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
@@ -74,8 +75,8 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 async function metadataFor(id: string): Promise<Metadata> {
   "use cache";
   cacheTag(incidentTag(id));
-  const [incident, snapshot] = await Promise.all([load(id), getSnapshot()]);
-  if (snapshotDegraded(snapshot)) cacheLife("minutes");
+  const { incident, degraded } = await load(id);
+  if (degraded) cacheLife("retry");
   else cacheLife("record");
   if (!incident) return { title: "Incident no longer on the map", robots: { index: false } };
   const title = incidentTitle(incident);
@@ -114,15 +115,17 @@ function sourceTitle(source: Incident["sources"][number]): string {
 /** The shell renders at once; the incident streams in, and is cached per URL until the incident changes. */
 export default function IncidentPage({ params }: Props) {
   return (
-    <Suspense fallback={<PageFallback label="Loading the incident" />}>
-      <IncidentRoute params={params} />
-    </Suspense>
+    <PageShell>
+      <Suspense fallback={<PageFallback label="Loading the incident" />}>
+        <IncidentRoute params={params} />
+      </Suspense>
+    </PageShell>
   );
 }
 
 async function IncidentRoute({ params }: Props) {
   const id = decodeParam((await params).id);
-  if (!(await load(id))) notFound();
+  if (!(await load(id)).incident) notFound();
   return <IncidentView id={id} />;
 }
 
@@ -131,7 +134,7 @@ async function IncidentView({ id }: { id: string }) {
   "use cache";
   cacheTag(incidentTag(id));
   const snapshot = await getSnapshot();
-  if (snapshotDegraded(snapshot)) cacheLife("minutes");
+  if (snapshotDegraded(snapshot)) cacheLife("retry");
   else cacheLife("record");
   const incident = snapshot.incidents.find((item) => item.id === id);
   if (!incident) return null;
@@ -208,7 +211,7 @@ async function IncidentView({ id }: { id: string }) {
   };
 
   return (
-    <PageShell>
+    <>
       <JsonLd data={jsonLd} />
       <Breadcrumbs items={crumbs} />
 
@@ -381,6 +384,6 @@ async function IncidentView({ id }: { id: string }) {
           </PageSection>
         </div>
       </div>
-    </PageShell>
+    </>
   );
 }

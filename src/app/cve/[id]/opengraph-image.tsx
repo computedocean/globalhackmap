@@ -23,7 +23,7 @@ async function render(cve: string): Promise<ArrayBuffer> {
   cacheTag(cveTag(cve));
   const [{ vuln, kevKnown, complete }, snapshot] = await Promise.all([loadCve(cve), getSnapshot().catch(() => null)]);
   if (complete && snapshot && !snapshotDegraded(snapshot)) cacheLife("record");
-  else cacheLife("minutes");
+  else cacheLife("retry");
   if (!vuln) return cardBytes(fallbackCard(`${cve} not found`, "Check the ID, or search every exploited flaw on the live map."));
   return cardBytes(cveCard(vuln, snapshot ? cveMentions(snapshot, vuln.cve) : [], kevKnown));
 }

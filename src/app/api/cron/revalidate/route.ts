@@ -1,5 +1,5 @@
 import { Redis } from "@upstash/redis";
-import { revalidateTag } from "next/cache";
+import { cacheLife, revalidateTag } from "next/cache";
 import { after, NextResponse } from "next/server";
 
 import { EPSS_TAG } from "@/lib/cache-tags";
@@ -30,14 +30,22 @@ function redis(): Redis | null {
   }
 }
 
-/** The date of FIRST's current EPSS model, or null when it does not answer. */
+/** The date of FIRST's current EPSS model, or null when it does not answer. Cached hourly since FIRST publishes daily. */
 async function epssDate(): Promise<string | null> {
+  "use cache: remote";
   try {
     const res = await fetch("https://api.first.org/data/v1/epss?limit=1", { signal: AbortSignal.timeout(10_000) });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      cacheLife("retry");
+      return null;
+    }
     const json = (await res.json()) as { data?: { date?: string }[] };
-    return json.data?.[0]?.date ?? null;
+    const date = json.data?.[0]?.date ?? null;
+    if (date) cacheLife("hours");
+    else cacheLife("retry");
+    return date;
   } catch {
+    cacheLife("retry");
     return null;
   }
 }
@@ -109,11 +117,12 @@ export async function GET(request: Request) {
         if (!kev) for (const [tag, value] of previous) if (!next.has(tag)) next.set(tag, value);
         changed = changedTags(previous, next);
         mode = "diff";
+        if (changed.length) writes.push([DIGESTS_KEY, Object.fromEntries(next)]);
       } else {
         // Pages built from the KEV catalogue alone were rendered by this deployment on demand already.
         mode = "initial";
+        writes.push([DIGESTS_KEY, Object.fromEntries(next)]);
       }
-      writes.push([DIGESTS_KEY, Object.fromEntries(next)]);
     } catch {
       // Never echo the Redis response, URL or credentials. Expire the live picture instead, as a timed
       // refresh would.

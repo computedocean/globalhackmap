@@ -16,7 +16,8 @@ export async function GET(request: Request) {
       .replace(/^www\./, "") ?? "";
   if (!DOMAIN.test(domain)) return new NextResponse(null, { status: 400 });
   const upstream = `https://t1.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=https://${domain}&size=64`;
-  const res = await fetch(upstream, { next: { revalidate: 60 * 60 * 24 * 14 }, signal: AbortSignal.timeout(6000) }).catch(() => null);
+  // Rely on CDN caching rather than Next.js data cache so favicon lookups do not create runtime cache churn.
+  const res = await fetch(upstream, { signal: AbortSignal.timeout(6000) }).catch(() => null);
   if (!res || !res.ok) {
     // A transparent pixel rather than a 404 keeps consoles clean; the client swaps in a monogram.
     // Only a 404 means "no favicon"; a timeout or upstream error is cached briefly so it heals.
@@ -24,7 +25,7 @@ export async function GET(request: Request) {
     return new NextResponse(PIXEL, {
       headers: {
         "Content-Type": "image/png",
-        "Cache-Control": known ? "public, max-age=86400, s-maxage=604800" : "public, max-age=300, s-maxage=300",
+        "Cache-Control": known ? "public, max-age=86400, s-maxage=604800, stale-while-revalidate=604800" : "public, max-age=300, s-maxage=300",
         "X-Logo": "missing",
       },
     });
@@ -33,7 +34,7 @@ export async function GET(request: Request) {
   return new NextResponse(body, {
     headers: {
       "Content-Type": res.headers.get("content-type") ?? "image/png",
-      "Cache-Control": "public, max-age=604800, s-maxage=2592000, immutable",
+      "Cache-Control": "public, max-age=604800, s-maxage=2592000, stale-while-revalidate=2592000, immutable",
     },
   });
 }

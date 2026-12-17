@@ -2,7 +2,7 @@ import "server-only";
 
 import { cookies } from "next/headers";
 
-import { ACCESS_COOKIE, AUTH_URL, CLIENT_ID, REDIRECT_URI, REFRESH_COOKIE, VALYU_APP_URL } from "@/lib/auth/config";
+import { ACCESS_COOKIE, AUTH_URL, CLIENT_ID, REDIRECT_URI, REFRESH_COOKIE, SESSION_HINT_COOKIE, VALYU_APP_URL } from "@/lib/auth/config";
 
 interface TokenResponse {
   access_token: string;
@@ -42,12 +42,20 @@ export async function setSession(tokens: TokenResponse) {
   if (tokens.refresh_token) {
     jar.set(REFRESH_COOKIE, tokens.refresh_token, { httpOnly: true, secure, sameSite: "lax", path: "/", maxAge: 60 * 60 * 24 * 30 });
   }
+  jar.set(SESSION_HINT_COOKIE, "1", {
+    httpOnly: false,
+    secure,
+    sameSite: "lax",
+    path: "/",
+    maxAge: tokens.refresh_token ? 60 * 60 * 24 * 30 : Math.max(60, (tokens.expires_in ?? 3600) - 60),
+  });
 }
 
 export async function clearSession() {
   const jar = await cookies();
   jar.delete(ACCESS_COOKIE);
   jar.delete(REFRESH_COOKIE);
+  jar.delete(SESSION_HINT_COOKIE);
 }
 
 /** The signed-in user's Valyu access token, refreshed if it has expired. Null when signed out. */
@@ -60,6 +68,7 @@ export async function getAccessToken(): Promise<string | null> {
   const tokens = await tokenRequest({ grant_type: "refresh_token", refresh_token: refresh });
   if (!tokens) {
     jar.delete(REFRESH_COOKIE);
+    jar.delete(SESSION_HINT_COOKIE);
     return null;
   }
   await setSession(tokens);

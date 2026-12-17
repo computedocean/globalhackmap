@@ -69,7 +69,7 @@ async function getOutagesFetched(): Promise<Fetched<Outage[]>> {
     });
   });
   if (result.ok) cacheLife("feed");
-  else cacheLife("minutes");
+  else cacheLife("retry");
   return result;
 }
 
@@ -87,7 +87,7 @@ async function getBriefTask(taskId: string): Promise<DailyBrief | null> {
     cacheLife("paid");
     return brief;
   } catch {
-    cacheLife("minutes");
+    cacheLife("retry");
     return null;
   }
 }
@@ -137,7 +137,7 @@ async function getLatestBriefFetched(): Promise<Fetched<DailyBrief | null>> {
     return task ? getBriefTask(task.deepresearch_id).catch(() => null) : null;
   });
   if (result.ok) cacheLife("feed");
-  else cacheLife("minutes");
+  else cacheLife("retry");
   return result;
 }
 

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { cacheLife } from "next/cache";
 import { Suspense } from "react";
 
+import { ApplyInitialAdd } from "@/components/check/add-initial";
 import { CheckExperience } from "@/components/check/check-experience";
 import type { CheckIncident } from "@/components/check/match";
 import type { Suggestion } from "@/components/check/use-check";
@@ -73,14 +74,15 @@ async function checkData() {
   };
 }
 
-async function Check({ initialAdd }: { initialAdd?: string }) {
-  return <CheckExperience {...await checkData()} initialAdd={initialAdd} />;
+async function Check() {
+  return <CheckExperience {...await checkData()} />;
 }
 
-/** `?add=` (from search on the map) puts one name on the list; it is read at request time. */
-async function CheckFromUrl({ searchParams }: Pick<PageProps<"/check">, "searchParams">) {
+/** `?add=` (from search on the map) puts one name on the list; it is read at request time without duplicating incident data. */
+async function AddFromUrl({ searchParams }: Pick<PageProps<"/check">, "searchParams">) {
   const { add } = await searchParams;
-  return <Check initialAdd={typeof add === "string" ? add.slice(0, 60) : undefined} />;
+  const name = typeof add === "string" ? add.slice(0, 60) : undefined;
+  return name ? <ApplyInitialAdd name={name} /> : null;
 }
 
 export default function CheckPage({ searchParams }: PageProps<"/check">) {
@@ -89,9 +91,9 @@ export default function CheckPage({ searchParams }: PageProps<"/check">) {
       <div className="relative z-10">
         <SiteBar />
       </div>
-      {/* The static shell already holds the full check; a name from the URL is added once it streams in. */}
-      <Suspense fallback={<Check />}>
-        <CheckFromUrl searchParams={searchParams} />
+      <Check />
+      <Suspense fallback={null}>
+        <AddFromUrl searchParams={searchParams} />
       </Suspense>
     </div>
   );

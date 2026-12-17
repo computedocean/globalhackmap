@@ -5,6 +5,7 @@ import { type Fetched, beforeDeadline, settle, unwrap } from "@/lib/fetched";
 
 import { cacheLife } from "next/cache";
 
+import { L1Cache } from "@/lib/perf/l1-cache";
 import { withLastGood } from "@/lib/sources/last-good";
 import type { IncidentStatus, IncidentType, Incident, SourceRef } from "@/lib/types";
 import { ARTICLE_SCHEMA, SWEEP_MARKER, SWEEP_SCHEMA, sweepQuery, valyuServer } from "@/lib/valyu/server";
@@ -146,7 +147,7 @@ async function getRansomwareClaimsFetched(): Promise<Fetched<Candidate[]>> {
       });
   });
   if (result.ok) cacheLife("feed");
-  else cacheLife("minutes");
+  else cacheLife("retry");
   return result;
 }
 
@@ -223,7 +224,7 @@ async function getSecDisclosuresFetched(): Promise<Fetched<Candidate[]>> {
     return out;
   });
   if (result.ok) cacheLife("hours");
-  else cacheLife("minutes");
+  else cacheLife("retry");
   return result;
 }
 
@@ -325,7 +326,7 @@ async function discoverNewsFetched(): Promise<Fetched<Discovered[]>> {
     });
   });
   if (result.ok) cacheLife("hours");
-  else cacheLife("minutes");
+  else cacheLife("retry");
   return result;
 }
 
@@ -356,17 +357,13 @@ type Extraction = { data: ArticleExtraction; text?: string; title?: string; date
  * 2: incident_date is the original disclosure, and is_follow_up flags coverage of older incidents.
  */
 const EXTRACTION_VERSION = 2;
+const extractionL1 = new L1Cache<Extraction | null>(600);
 
-/**
- * Structured extraction for one article, paid for once: shared by every instance and reused inside the
- * snapshot's cache. A failure is kept for minutes so the article is retried, not pinned for a week.
- * `version` keys the cache, so a schema change reads every article again.
- */
-export async function extractArticle(url: string, version: number): Promise<Extraction | null> {
+async function extractArticleRemote(url: string, version: number): Promise<Extraction | null> {
   "use cache: remote";
   // Only the current schema is fetched; an older version could only be a stale caller.
   if (version !== EXTRACTION_VERSION) {
-    cacheLife("minutes");
+    cacheLife("retry");
     return null;
   }
   try {
@@ -374,9 +371,19 @@ export async function extractArticle(url: string, version: number): Promise<Extr
     cacheLife("paid");
     return extraction;
   } catch {
-    cacheLife("minutes");
+    // Paywalled or unreadable URLs rarely recover within minutes; retry hourly instead of thrashing.
+    cacheLife("hours");
     return null;
   }
+}
+
+/**
+ * Structured extraction for one article, paid for once: shared by every instance and reused inside the
+ * snapshot's cache. Failures retry hourly rather than pinning for a week or thrashing every minute.
+ * `version` keys the cache, so a schema change reads every article again.
+ */
+export async function extractArticle(url: string, version: number): Promise<Extraction | null> {
+  return extractionL1.getOrLoad(`${version}:${url}`, () => extractArticleRemote(url, version), (value) => (value ? 6 * 3_600_000 : 30 * 60_000));
 }
 
 async function requestExtraction(url: string): Promise<Extraction> {
@@ -432,33 +439,55 @@ function extractionToCandidate(data: ArticleExtraction, source: SourceRef, fallb
   };
 }
 
-/** Incidents from the news pipeline. New articles per refresh are capped to bound cost. */
+/** Incidents from the news pipeline. Cached remotely so snapshot rebuilds do not fan out 200 reads every tick. */
 export async function getNewsIncidents(maxNew = 200, budgetMs = 35_000): Promise<Candidate[]> {
-  // Bounded concurrency and a hard time budget: a cold cache must never block a page for minutes.
-  // Articles still extracting at the deadline land on a later refresh.
-  const deadline = Date.now() + budgetMs;
-  const discovered = await discoverNews();
-  const batch = discovered.slice(0, maxNew);
-  const out: Candidate[] = [];
-  for (let i = 0; i < batch.length; i += 12) {
-    const left = deadline - Date.now();
-    if (left <= 0) break;
-    const slice = batch.slice(i, i + 12);
-    const settled = await Promise.allSettled(slice.map((item) => beforeDeadline(extractArticle(item.url, EXTRACTION_VERSION), left, null)));
-    settled.forEach((result, idx) => {
-      if (result.status !== "fulfilled" || !result.value) return;
-      const item = slice[idx];
-      const date = item.date ? new Date(item.date).toISOString() : new Date().toISOString();
-      const candidate = extractionToCandidate(
-        result.value.data,
-        { title: result.value.title ?? item.title, url: item.url, publisher: item.publisher, date, kind: "news" },
-        date,
-        result.value.text,
-      );
-      if (candidate) out.push(candidate);
-    });
+  return unwrap(await getNewsIncidentsFetched(maxNew, budgetMs));
+}
+
+async function getNewsIncidentsFetched(maxNew: number, budgetMs: number): Promise<Fetched<Candidate[]>> {
+  "use cache: remote";
+  let finished = false;
+  const result = await settle(async () => {
+    // Bounded concurrency and a hard time budget: a cold cache must never block a page for minutes.
+    // Articles still extracting at the deadline land on a later refresh.
+    const deadline = Date.now() + budgetMs;
+    const discovered = await discoverNews();
+    const batch = discovered.slice(0, maxNew);
+    const out: Candidate[] = [];
+    let exhausted = false;
+    for (let i = 0; i < batch.length; i += 12) {
+      const left = deadline - Date.now();
+      if (left <= 0) {
+        exhausted = true;
+        break;
+      }
+      const slice = batch.slice(i, i + 12);
+      const settled = await Promise.allSettled(slice.map((item) => beforeDeadline(extractArticle(item.url, EXTRACTION_VERSION), left, null)));
+      settled.forEach((entry, idx) => {
+        if (entry.status !== "fulfilled" || !entry.value) return;
+        const item = slice[idx];
+        const date = item.date ? new Date(item.date).toISOString() : new Date().toISOString();
+        const candidate = extractionToCandidate(
+          entry.value.data,
+          { title: entry.value.title ?? item.title, url: item.url, publisher: item.publisher, date, kind: "news" },
+          date,
+          entry.value.text,
+        );
+        if (candidate) out.push(candidate);
+      });
+    }
+    finished = !exhausted;
+    return out;
+  });
+  // When all discovered articles were processed, keep in step with discoverNews's hourly cadence;
+  // when still draining a cold backlog, re-enter on the feed cadence.
+  if (result.ok) {
+    if (finished) cacheLife("hours");
+    else cacheLife("feed");
+  } else {
+    cacheLife("retry");
   }
-  return out;
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -515,7 +544,7 @@ export function sweepToCandidates(incidents: SweepIncident[], completedAt: strin
 
 type SweepResult = { incidents: SweepIncident[]; completedAt: string };
 
-/** A finished sweep never changes, so it is kept for a week; a miss is kept for minutes. */
+/** A finished sweep never changes, so it is kept for a week; a miss retries shortly. */
 async function getSweepResult(taskId: string): Promise<SweepResult | null> {
   "use cache: remote";
   try {
@@ -523,7 +552,7 @@ async function getSweepResult(taskId: string): Promise<SweepResult | null> {
     cacheLife("paid");
     return result;
   } catch {
-    cacheLife("minutes");
+    cacheLife("retry");
     return null;
   }
 }
@@ -566,7 +595,7 @@ async function getSweepIncidentsFetched(): Promise<Fetched<Candidate[]>> {
     });
   });
   if (result.ok) cacheLife("feed");
-  else cacheLife("minutes");
+  else cacheLife("retry");
   return result;
 }
 

@@ -23,26 +23,28 @@ export async function findVuln(cve: string): Promise<Vuln | null> {
  * KEV catalogue failed, or the CVE record was needed and its lookup failed: a page built from that is
  * kept briefly rather than until the record changes.
  */
-export async function findVulnChecked(cve: string): Promise<{ vuln: Vuln | null; complete: boolean }> {
+export async function findVulnChecked(cve: string): Promise<{ vuln: Vuln | null; kevKnown: boolean; complete: boolean }> {
   const id = cve.toUpperCase();
-  if (!isCveId(id)) return { vuln: null, complete: true };
-  // In parallel: each is cached, and the record lookup is cheap next to waiting on the other two first.
-  const [snapshot, catalogue, record] = await Promise.all([
-    getSnapshot(),
-    getKevCatalog().catch(() => null),
-    getCveRecord(id).then(
-      (value) => ({ ok: true, value }),
-      () => ({ ok: false, value: null }),
-    ),
-  ]);
+  if (!isCveId(id)) return { vuln: null, kevKnown: false, complete: true };
+  // Snapshot and KEV catalog are hot-cached; only fetch CVE.org/NVD when the snapshot does not already
+  // have the full description and CVSS score.
+  const [snapshot, catalogue] = await Promise.all([getSnapshot(), getKevCatalog().catch(() => null)]);
   const fromSnapshot = [...snapshot.trending, ...snapshot.fresh, ...snapshot.kev].find((vuln) => vuln.cve === id);
   const kev = catalogue?.find((vuln) => vuln.cve === id);
+  const kevKnown = Boolean(catalogue?.length);
   const needsRecord = !(fromSnapshot?.description && fromSnapshot.cvss);
+  const record = needsRecord
+    ? await getCveRecord(id).then(
+        (value) => ({ ok: true, value }),
+        () => ({ ok: false, value: null }),
+      )
+    : { ok: true, value: null };
   const nvd = needsRecord ? record.value : null;
-  const complete = !snapshotDegraded(snapshot) && catalogue !== null && (!needsRecord || record.ok);
+  const complete = !snapshotDegraded(snapshot) && kevKnown && (!needsRecord || record.ok);
   const base = fromSnapshot ?? kev ?? nvd;
-  if (!base) return { vuln: null, complete };
+  if (!base) return { vuln: null, kevKnown, complete };
   return {
+    kevKnown,
     complete,
     vuln: {
       ...nvd,

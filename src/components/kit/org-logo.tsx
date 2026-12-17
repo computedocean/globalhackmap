@@ -14,13 +14,48 @@ function initials(name: string): string {
   return (words[0][0] + words[1][0]).toUpperCase();
 }
 
+const BUNDLED_LOGOS = new Set([
+  "microsoft.com",
+  "google.com",
+  "apple.com",
+  "android.com",
+  "zoom.us",
+  "slack.com",
+  "salesforce.com",
+  "okta.com",
+  "atlassian.com",
+  "wordpress.org",
+  "cloudflare.com",
+  "gitlab.com",
+  "php.net",
+  "fortinet.com",
+  "cisco.com",
+  "paloaltonetworks.com",
+  "ivanti.com",
+  "citrix.com",
+  "sonicwall.com",
+  "vmware.com",
+  "veeam.com",
+]);
+
+function normalizeHost(domain?: string): string | undefined {
+  const host = domain
+    ?.replace(/^https?:\/\//i, "")
+    .split("/")[0]
+    ?.trim()
+    .toLowerCase()
+    .replace(/^www\./, "");
+  return host || undefined;
+}
+
 /**
  * The organisation's favicon when we know its domain, over a monogram that shows until a real
  * logo has loaded. Never a guessed logo: unknown domains come back as a 1px image and stay hidden.
  */
 export function OrgLogo({ name, domain, size = 28, className }: { name: string; domain?: string; size?: number; className?: string }) {
   const [loaded, setLoaded] = useState(false);
-  const host = domain?.replace(/^https?:\/\//, "").split("/")[0];
+  const host = normalizeHost(domain);
+  const src = host ? (BUNDLED_LOGOS.has(host) ? `/logos/${host}.png` : `/api/logo?d=${encodeURIComponent(host)}`) : undefined;
   const check = useCallback((img: HTMLImageElement | null) => {
     // Images that finish before hydration never fire onLoad, so check on mount too.
     if (img?.complete && img.naturalWidth > 1) setLoaded(true);
@@ -41,11 +76,11 @@ export function OrgLogo({ name, domain, size = 28, className }: { name: string; 
           {initials(name)}
         </span>
       ) : null}
-      {host ? (
+      {src ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img
           ref={check}
-          src={`/api/logo?d=${encodeURIComponent(host)}`}
+          src={src}
           alt=""
           width={size}
           height={size}

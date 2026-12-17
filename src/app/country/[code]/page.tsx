@@ -91,9 +91,11 @@ async function metadataFor(iso: string): Promise<Metadata> {
 /** The shell renders at once; the country streams in, and is cached per URL after its first visit. */
 export default function CountryPage({ params }: Props) {
   return (
-    <Suspense fallback={<PageFallback label="Loading the country" />}>
-      <CountryRoute params={params} />
-    </Suspense>
+    <PageShell>
+      <Suspense fallback={<PageFallback label="Loading the country" />}>
+        <CountryRoute params={params} />
+      </Suspense>
+    </PageShell>
   );
 }
 
@@ -181,7 +183,7 @@ async function CountryView({ iso }: { iso: string }) {
   const maxOther = Math.max(1, ...others.map((other) => other.n));
 
   return (
-    <PageShell>
+    <>
       <JsonLd data={jsonLd} />
       <Breadcrumbs items={[{ label: "Live map", href: "/" }, { label: name }]} />
 
@@ -321,6 +323,6 @@ async function CountryView({ iso }: { iso: string }) {
           ) : null}
         </aside>
       </div>
-    </PageShell>
+    </>
   );
 }

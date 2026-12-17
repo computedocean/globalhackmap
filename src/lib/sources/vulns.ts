@@ -7,6 +7,7 @@ import { type Fetched, settle, unwrap } from "@/lib/fetched";
 import { cacheLife, cacheTag } from "next/cache";
 
 import { EPSS_TAG } from "@/lib/cache-tags";
+import { L1Cache } from "@/lib/perf/l1-cache";
 
 import type { MalwarePackage, Vuln } from "@/lib/types";
 import { withLastGood } from "@/lib/sources/last-good";
@@ -53,9 +54,12 @@ function kevToVuln(entry: KevEntry): Vuln {
   };
 }
 
-/** The full CISA KEV catalogue (CC0), compacted. Refreshed hourly. */
+const kevL1 = new L1Cache<Fetched<Vuln[]>>(1);
+
+/** The full CISA KEV catalogue (CC0), compacted. Refreshed hourly, with a 5m per-instance L1 copy. */
 export async function getKevCatalog(): Promise<Vuln[]> {
-  return unwrap(await getKevCatalogFetched());
+  const result = await kevL1.getOrLoad("kev", getKevCatalogFetched, (entry) => (entry.ok ? 5 * 60_000 : 0));
+  return unwrap(result);
 }
 
 async function getKevCatalogFetched(): Promise<Fetched<Vuln[]>> {
@@ -72,7 +76,7 @@ async function getKevCatalogFetched(): Promise<Fetched<Vuln[]>> {
     });
   });
   if (result.ok) cacheLife("hours");
-  else cacheLife("minutes");
+  else cacheLife("retry");
   return result;
 }
 
@@ -82,24 +86,48 @@ interface EpssRow {
   percentile: string;
 }
 
-/** FIRST EPSS scores for a list of CVEs, batched. */
+const epssL1 = new L1Cache<{ epss: number; percentile: number } | null>(2000);
+const epssLastGood = new Map<string, { epss: number; percentile: number }>();
+
+/** FIRST EPSS scores for a list of CVEs, batched, with a per-instance 6h L1 cache and last-good fallback. */
 export async function getEpss(cves: string[]): Promise<Map<string, { epss: number; percentile: number }>> {
   const out = new Map<string, { epss: number; percentile: number }>();
   const unique = [...new Set(cves.filter((cve) => /^CVE-\d{4}-\d+$/.test(cve)))];
-  for (let i = 0; i < unique.length; i += 80) {
-    const batch = unique.slice(i, i + 80);
+  const missing: string[] = [];
+  for (const cve of unique) {
+    const cached = epssL1.get(cve);
+    if (cached.hit) {
+      if (cached.value) out.set(cve, cached.value);
+    } else {
+      missing.push(cve);
+    }
+  }
+  for (let i = 0; i < missing.length; i += 80) {
+    const batch = missing.slice(i, i + 80);
     try {
       const res = await fetch(`https://api.first.org/data/v1/epss?cve=${batch.join(",")}`, {
         headers: { "User-Agent": UA },
         signal: AbortSignal.timeout(10_000),
       });
-      if (!res.ok) continue;
-      const json = (await res.json()) as { data: EpssRow[] };
-      for (const row of json.data) {
-        out.set(row.cve, { epss: Number(row.epss), percentile: Number(row.percentile) });
+      if (!res.ok) throw new Error(`EPSS ${res.status}`);
+      const json = (await res.json()) as { data?: EpssRow[] };
+      const returned = new Set<string>();
+      for (const row of json.data ?? []) {
+        const value = { epss: Number(row.epss), percentile: Number(row.percentile) };
+        returned.add(row.cve);
+        out.set(row.cve, value);
+        epssL1.set(row.cve, value, 6 * 3_600_000);
+        epssLastGood.set(row.cve, value);
+      }
+      for (const cve of batch) {
+        if (!returned.has(cve)) epssL1.set(cve, null, 6 * 3_600_000);
       }
     } catch {
-      // EPSS is enrichment only; a failed batch leaves scores blank.
+      // EPSS is enrichment only; fall back to any last-known score so transient failures do not flap digests.
+      for (const cve of batch) {
+        const fallback = epssLastGood.get(cve);
+        if (fallback) out.set(cve, fallback);
+      }
     }
   }
   return out;
@@ -121,7 +149,7 @@ export async function getEpssScore(cve: string): Promise<Fetched<{ epss: number;
     return row ? { epss: Number(row.epss), percentile: Number(row.percentile) } : null;
   });
   if (result.ok) cacheLife("days");
-  else cacheLife("minutes");
+  else cacheLife("retry");
   return result;
 }
 
@@ -207,7 +235,7 @@ async function getRecentCriticalCvesFetched(days: number = 3): Promise<Fetched<V
     });
   });
   if (result.ok) cacheLife("hours");
-  else cacheLife("minutes");
+  else cacheLife("retry");
   return result;
 }
 
@@ -238,7 +266,7 @@ function severityOf(score: number | undefined): Vuln["severity"] {
 const VAGUE = /^(n\/a|unknown|unspecified|-)$/i;
 
 /** The highest CVSS any container gives (the CNA's own, or CISA's enrichment), with a plain Vuln shape. */
-function cveRecordToVuln(record: CveRecord): Vuln {
+export function cveRecordToVuln(record: CveRecord): Vuln {
   const { cna, adp = [] } = record.containers;
   let score: number | undefined;
   for (const container of [cna, ...adp]) {
@@ -294,13 +322,16 @@ async function nvdLookup(cveId: string): Promise<Vuln | null> {
   };
 }
 
+const cveRecordL1 = new L1Cache<Fetched<Vuln | null>>(500);
+
 /**
  * Look up one CVE (CVE pages, the fix runbook, CVEs named in the news). CVE.org first: it is the source
  * of record, current within minutes and not rate limited the way NVD is without a key. NVD fills in when
  * CVE.org is down. A 404 is a real "no such CVE"; anything else fails so it is not cached as one.
  */
 export async function getCveRecord(cveId: string): Promise<Vuln | null> {
-  return unwrap(await getCveRecordFetched(cveId));
+  const result = await cveRecordL1.getOrLoad(cveId, () => getCveRecordFetched(cveId), (entry) => (entry.ok ? (entry.value ? 3_600_000 : 5 * 60_000) : 0));
+  return unwrap(result);
 }
 
 async function getCveRecordFetched(cveId: string): Promise<Fetched<Vuln | null>> {
@@ -321,7 +352,7 @@ async function getCveRecordFetched(cveId: string): Promise<Fetched<Vuln | null>>
   });
   // A missing record may be published within the hour, so only a found one is kept for hours.
   if (result.ok && result.value) cacheLife("lookup");
-  else cacheLife("minutes");
+  else cacheLife("retry");
   return result;
 }
 
@@ -356,7 +387,7 @@ async function getLatestCriticalCvesFetched(): Promise<Fetched<Vuln[]>> {
     });
   });
   if (result.ok) cacheLife("feed");
-  else cacheLife("minutes");
+  else cacheLife("retry");
   return result;
 }
 
@@ -409,7 +440,7 @@ async function getMalwarePackagesFetched(): Promise<Fetched<MalwarePackage[]>> {
     }));
   });
   if (result.ok) cacheLife("feed");
-  else cacheLife("minutes");
+  else cacheLife("retry");
   return result;
 }
 
@@ -444,7 +475,7 @@ async function getCriticalAdvisoriesFetched(): Promise<Fetched<Vuln[]>> {
       });
   });
   if (result.ok) cacheLife("feed");
-  else cacheLife("minutes");
+  else cacheLife("retry");
   return result;
 }
 
@@ -493,6 +524,6 @@ async function getCveNewsMentionsFetched(): Promise<Fetched<Record<string, numbe
     });
   });
   if (result.ok) cacheLife("hours");
-  else cacheLife("minutes");
+  else cacheLife("retry");
   return result;
 }

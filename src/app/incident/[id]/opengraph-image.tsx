@@ -21,7 +21,7 @@ async function render(id: string): Promise<ArrayBuffer> {
   cacheTag(incidentTag(id));
   const snapshot = await getSnapshot().catch(() => null);
   if (snapshot && !snapshotDegraded(snapshot)) cacheLife("record");
-  else cacheLife("minutes");
+  else cacheLife("retry");
   const incident = snapshot?.incidents.find((item) => item.id === id);
   if (!incident) return cardBytes(fallbackCard("This incident is no longer on the map", "Incidents age out after 30 days. See what is happening now."));
   return cardBytes(incidentCard(incident));

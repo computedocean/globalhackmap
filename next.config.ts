@@ -57,6 +57,8 @@ const nextConfig: NextConfig = {
     answer: { stale: HOUR, revalidate: 6 * HOUR, expire: DAY },
     // Paid or slow per-item work whose result does not change: extractions, explainers, finished research.
     paid: { stale: DAY, revalidate: 7 * DAY, expire: 30 * DAY },
+    // Degraded or failed lookups: retry after 5 minutes without pinning stale/empty results or thrashing every minute.
+    retry: { stale: MINUTE, revalidate: 5 * MINUTE, expire: HOUR },
   },
   allowedDevOrigins: ["127.0.0.1", "localhost"],
   poweredByHeader: false,
@@ -80,8 +82,6 @@ const nextConfig: NextConfig = {
     staticGenerationMinPagesPerWorker: 1000,
     staticGenerationMaxConcurrency: 4,
     staticGenerationRetryCount: 1,
-    // The stylesheet ships inside the HTML, so first paint does not wait on a second request.
-    inlineCss: true,
     // Production builds already tree-shake the icon barrel; this skips compiling all of it in dev.
     optimizePackageImports: ["@phosphor-icons/react"],
   },
@@ -89,7 +89,10 @@ const nextConfig: NextConfig = {
     remotePatterns: [{ protocol: "https", hostname: "www.google.com", pathname: "/s2/favicons" }],
   },
   async headers() {
-    return [{ source: "/:path*", headers: securityHeaders }];
+    return [
+      { source: "/:path*", headers: securityHeaders },
+      { source: "/logos/:path*", headers: [{ key: "Cache-Control", value: "public, max-age=2592000, stale-while-revalidate=2592000, immutable" }] },
+    ];
   },
 };
 
